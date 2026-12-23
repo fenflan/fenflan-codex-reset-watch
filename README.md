@@ -1,0 +1,33 @@
+# codex-reset-watch
+
+Watch Codex usage-limit reset announcements and get alerted — including the
+quiet ones. When OpenAI merged Chat and Codex quotas (Dec 2026), accounts
+refilled without the official reset counter moving, and counter-only
+monitors missed it. This tool treats **quota merge / migration / banked-reset
+announcements as first-class events**.
+
+Data: [codex-resets.com](https://codex-resets.com/) public read-only API
+(`/api/v1/status`). Not affiliated with OpenAI or codex-resets.com.
+Zero dependencies, Python ≥3.9.
+
+## Usage
+
+```bash
+pip install fenflan-codex-reset-watch
+codex-reset-watch                      # one check, JSON out
+codex-reset-watch --interval 21600     # poll every 6h (be polite: ≥15min)
+codex-reset-watch --webhook https://example.com/hook   # POST new events
+codex-reset-watch --ics reset.ics      # calendar file for new events
+```
+
+Events: `reset_landed`, `reset_scheduled`, `reset_watch` (forecast),
+`quota_merge`. State (seen event ids) lives in `~/.codex-reset-watch.json`;
+only new events trigger webhook/ICS.
+
+## Why not the existing tools?
+
+- PyPI `codex-reset-watch` (unrelated project): Telegram notifications only.
+- Quota HUDs/trackers: show your own usage; reset news is a side panel.
+- This: headless, scriptable JSON + generic webhook + ICS, merge-aware.
+
+MIT licensed.

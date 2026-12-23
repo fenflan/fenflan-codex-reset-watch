@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "fenflan-codex-reset-watch"
+version = "0.1.0"
+description = "Watch Codex quota reset announcements (incl. quota merge/migration) via the public codex-resets.com API; webhook + ICS alerts"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+[project.scripts]
+codex-reset-watch = "codex_reset_watch.cli:main"
+[tool.setuptools]
+packages = ["codex_reset_watch"]
