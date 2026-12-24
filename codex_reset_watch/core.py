@@ -38,15 +38,65 @@ def classify(status):
 def diff_events(events, seen_ids):
     return [e for e in events if e["id"] not in seen_ids]
 
+def _ics_escape(text):
+    """RFC 5545 §3.3.11 TEXT escaping (announcement text routinely has
+    commas/semicolons/newlines, which otherwise corrupt the property)."""
+    return (str(text).replace("\\", "\\\\").replace(";", "\\;")
+            .replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n")
+            .replace("\r", "\\n"))
+
+def _ics_dt(value):
+    """ISO-8601 timestamp -> UTC 'YYYYMMDDTHHMMSSZ', or None if unusable.
+    Offsets are converted, not just stripped: '...+09:00' is not UTC."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+def _ics_fold(line):
+    """RFC 5545 §3.1: fold content lines longer than 75 octets."""
+    out, cur, size = [], "", 0
+    for ch in line:
+        n = len(ch.encode("utf-8"))
+        if size + n > 75:
+            out.append(cur)
+            cur, size = " " + ch, 1 + n
+        else:
+            cur, size = cur + ch, size + n
+    out.append(cur)
+    return "\r\n".join(out)
+
+def _vevent(event, stamp):
+    start = _ics_dt(event.get("at")) or stamp
+    uid = event.get("id") or f"{event.get('kind', 'event')}-{start}"
+    lines = ["BEGIN:VEVENT",
+             f"UID:{_ics_escape(uid)}@codex-reset-watch",
+             f"DTSTAMP:{stamp}", f"DTSTART:{start}",
+             f"SUMMARY:Codex {_ics_escape(event.get('kind', 'event'))}",
+             f"DESCRIPTION:{_ics_escape((event.get('text') or '')[:200])}"]
+    if event.get("url"):
+        lines.append(f"URL:{event['url']}")
+    lines.append("END:VEVENT")
+    return lines
+
+def events_to_ics(events):
+    """One VCALENDAR holding every event (writing one file per event
+    would leave only the last one on disk)."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+             "PRODID:-//fenflan//codex-reset-watch//EN"]
+    for event in events:
+        lines += _vevent(event, stamp)
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(_ics_fold(line) for line in lines) + "\r\n"
+
 def to_ics(event):
-    dt = (event.get("at") or "").replace("-", "").replace(":", "").split(".")[0]
-    if not dt.endswith("Z"):
-        dt += "Z"
-    return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//fenflan//codex-reset-watch//EN\r\n"
-            "BEGIN:VEVENT\r\n"
-            f"UID:{event['id']}@codex-reset-watch\r\nDTSTAMP:{dt}\r\nDTSTART:{dt}\r\n"
-            f"SUMMARY:Codex {event['kind']}\r\nDESCRIPTION:{event['text'][:200]}\r\n"
-            f"URL:{event.get('url') or ''}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    return events_to_ics([event])
 
 def post_webhook(url, event, timeout=15):
     body = json.dumps({"source": "codex-resets.com", "event": event}).encode()
