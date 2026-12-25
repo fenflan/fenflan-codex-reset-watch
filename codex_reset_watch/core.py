@@ -6,11 +6,11 @@ the reset counter does not move, and alerts go out as generic webhook JSON
 or an .ics calendar file. Zero dependencies, public read-only API only.
 Data: codex-resets.com (https://codex-resets.com/), not affiliated with OpenAI.
 """
-import json, re, urllib.request
+import hashlib, json, re, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 STATUS_URL = "https://codex-resets.com/api/v1/status"
-UA = "fenflan-codex-reset-watch/0.1 (+https://github.com/fenflan/codex-reset-watch)"
+UA = "fenflan-codex-reset-watch/0.1.1 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
 MERGE_RE = re.compile(r"(merge|merged|migration|migrate|shared (quota|limit|pool)|banked|合并|迁移)", re.I)
 
 def fetch_status(url=STATUS_URL, timeout=30):
@@ -18,20 +18,34 @@ def fetch_status(url=STATUS_URL, timeout=30):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
+def _event_id(kind, raw_id, at, text):
+    """Stable string id for dedup/state. The API may omit ids (or send ints);
+    a None/int id mixed into the seen-set crashes sorted() when the state
+    file is written, and id-less events would re-alert every poll. Fall back
+    to a hash of kind+timestamp+text so the same announcement dedups."""
+    if raw_id is not None and raw_id != "":
+        return str(raw_id)
+    digest = hashlib.sha1(f"{kind}|{at or ''}|{text or ''}".encode()).hexdigest()[:12]
+    return f"{kind}-{digest}"
+
 def classify(status):
     """status payload -> list of events [{kind, id, at, text, url}]."""
-    data = status.get("data", {})
+    data = status.get("data") or {}
     events = []
     lr = data.get("latest_reset")
     if lr:
         kind = "quota_merge" if MERGE_RE.search(lr.get("text", "")) else "reset_landed"
-        events.append({"kind": kind, "id": lr.get("id"), "at": lr.get("announced_at"),
+        events.append({"kind": kind,
+                       "id": _event_id(kind, lr.get("id"), lr.get("announced_at"), lr.get("text", "")),
+                       "at": lr.get("announced_at"),
                        "text": lr.get("text", ""), "url": (lr.get("source") or {}).get("url")})
     for key, kind in (("scheduled_reset", "reset_scheduled"), ("active_watch", "reset_watch")):
         v = data.get(key)
         if v:
-            events.append({"kind": kind, "id": v.get("id") or v.get("announced_at"),
-                           "at": v.get("announced_at") or v.get("expected_at"),
+            at = v.get("announced_at") or v.get("expected_at")
+            events.append({"kind": kind,
+                           "id": _event_id(kind, v.get("id") or v.get("announced_at"), at, v.get("text", "")),
+                           "at": at,
                            "text": v.get("text", ""), "url": (v.get("source") or {}).get("url")})
     return events
 
@@ -98,9 +112,27 @@ def events_to_ics(events):
 def to_ics(event):
     return events_to_ics([event])
 
-def post_webhook(url, event, timeout=15):
+def post_webhook(url, event, timeout=15, attempts=3, backoff=1.0,
+                 sleep=time.sleep, urlopen=None):
+    """POST one event, retrying transient failures (network errors, 429, 5xx)
+    with exponential backoff. Other 4xx are permanent and raise immediately.
+    Raises the last error when attempts are exhausted, so the caller can leave
+    the event unseen and retry it on the next poll instead of losing it."""
     body = json.dumps({"source": "codex-resets.com", "event": event}).encode()
-    req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"User-Agent": UA, "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.status
+    open_url = urlopen or urllib.request.urlopen
+    last_exc = None
+    for attempt in range(max(attempts, 1)):
+        req = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"User-Agent": UA, "Content-Type": "application/json"})
+        try:
+            with open_url(req, timeout=timeout) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            if e.code != 429 and e.code < 500:
+                raise
+            last_exc = e
+        except (urllib.error.URLError, OSError) as e:
+            last_exc = e
+        if attempt + 1 < attempts:
+            sleep(min(backoff * 2 ** attempt, 30))
+    raise last_exc

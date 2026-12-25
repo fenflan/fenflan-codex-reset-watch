@@ -1,0 +1,97 @@
+import io, json, os, tempfile, urllib.error
+from codex_reset_watch.core import classify, diff_events, post_webhook
+from codex_reset_watch.cli import load_state, save_state, run_once, EXIT_OK, EXIT_FETCH, EXIT_DELIVERY
+
+STATUS = {"data": {"latest_reset": {"id": "1", "announced_at": "2026-12-19T22:21:11.000Z",
+    "text": "Back to 100%.", "source": {"url": "https://x.com/thsottiaux/status/1"}},
+    "scheduled_reset": None, "active_watch": None, "stats": {"total": 78}}}
+
+def test_idless_and_int_id_events_get_stable_string_ids():
+    s = {"data": {"latest_reset": {"text": "quota merged", "source": {}}}}
+    first, second = classify(s)[0], classify(s)[0]
+    assert isinstance(first["id"], str) and first["id"] == second["id"]
+    assert diff_events([second], {first["id"]}) == []  # dedups, no re-alert
+    s2 = {"data": {"latest_reset": {"id": 79, "text": "done", "source": {}}}}
+    assert classify(s2)[0]["id"] == "79"  # ints normalized: sorted() can't crash
+
+def test_corrupt_state_recovers_and_save_is_atomic():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "sub", "state.json")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("{truncated")  # kill mid-write in an old version
+        assert load_state(path) == set()
+        save_state(path, {"1", "quota_merge-abc"})
+        assert load_state(path) == {"1", "quota_merge-abc"}
+        assert not os.path.exists(path + ".tmp")
+        assert load_state(os.path.join(d, "missing.json")) == set()
+
+class _Resp:
+    status = 200
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://example.com/hook", code, "err", None, None)
+
+def test_webhook_retries_transient_but_not_permanent():
+    calls = []
+    def flaky(req, timeout=None):
+        calls.append(1)
+        if len(calls) < 3:
+            raise _http_error(503)
+        return _Resp()
+    assert post_webhook("https://example.com/hook", {"id": "1"},
+                        urlopen=flaky, sleep=lambda s: None) == 200
+    assert len(calls) == 3
+    calls.clear()
+    def bad_request(req, timeout=None):
+        calls.append(1)
+        raise _http_error(400)
+    try:
+        post_webhook("https://example.com/hook", {"id": "1"},
+                     urlopen=bad_request, sleep=lambda s: None)
+        assert False, "400 must raise"
+    except urllib.error.HTTPError as e:
+        assert e.code == 400 and len(calls) == 1  # no retry on permanent 4xx
+
+def test_failed_delivery_stays_unseen_and_retries_next_poll():
+    with tempfile.TemporaryDirectory() as d:
+        state = os.path.join(d, "state.json")
+        delivered = []
+        def down(url, event):
+            raise urllib.error.URLError("connection refused")
+        code = run_once(state, webhook="https://example.com/hook",
+                        fetch=lambda: STATUS, post=down, out=io.StringIO())
+        assert code == EXIT_DELIVERY
+        assert load_state(state) == set()  # not marked seen: will retry
+        code = run_once(state, webhook="https://example.com/hook",
+                        fetch=lambda: STATUS,
+                        post=lambda url, e: delivered.append(e["id"]),
+                        out=io.StringIO())
+        assert code == EXIT_OK and delivered == ["1"]
+        assert load_state(state) == {"1"}
+        # Third poll: already seen, no duplicate delivery.
+        code = run_once(state, webhook="https://example.com/hook",
+                        fetch=lambda: STATUS,
+                        post=lambda url, e: delivered.append(e["id"]),
+                        out=io.StringIO())
+        assert code == EXIT_OK and delivered == ["1"]
+
+def test_fetch_failure_exit_code_and_state_untouched():
+    with tempfile.TemporaryDirectory() as d:
+        state = os.path.join(d, "state.json")
+        save_state(state, {"1"})
+        def boom():
+            raise urllib.error.URLError("dns")
+        code = run_once(state, fetch=boom, out=io.StringIO())
+        assert code == EXIT_FETCH
+        assert load_state(state) == {"1"}
+
+def test_ics_write_failure_is_delivery_failure():
+    with tempfile.TemporaryDirectory() as d:
+        state = os.path.join(d, "state.json")
+        code = run_once(state, ics=d,  # a directory: open() fails
+                        fetch=lambda: STATUS, out=io.StringIO())
+        assert code == EXIT_DELIVERY
+        assert load_state(state) == set()
