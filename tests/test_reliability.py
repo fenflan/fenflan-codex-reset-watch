@@ -88,6 +88,31 @@ def test_fetch_failure_exit_code_and_state_untouched():
         assert code == EXIT_FETCH
         assert load_state(state) == {"1"}
 
+def test_malformed_payload_is_fetch_failure_not_crash():
+    # A structurally unexpected payload (API shape change) must behave like
+    # a fetch failure -- exit 1, state untouched -- not a traceback that
+    # also kills --interval polling.
+    with tempfile.TemporaryDirectory() as d:
+        state = os.path.join(d, "state.json")
+        save_state(state, {"1"})
+        for payload in (["not", "a", "dict"],
+                        {"data": ["not", "a", "dict"]},
+                        {"data": {"latest_reset": "oops"}}):
+            code = run_once(state, fetch=lambda p=payload: p, out=io.StringIO())
+            assert code == EXIT_FETCH
+            assert load_state(state) == {"1"}
+
+def test_odd_scalar_fields_are_tolerated():
+    # Null text crashed MERGE_RE.search; a string source crashed .get().
+    s = {"data": {"latest_reset": {"id": {"nested": 1}, "text": None,
+                                   "source": "https://x.com"}}}
+    ev = classify(s)[0]
+    assert ev["kind"] == "reset_landed" and ev["text"] == "" and ev["url"] is None
+    assert isinstance(ev["id"], str) and ev["id"] == classify(s)[0]["id"]
+    s2 = {"data": {"latest_reset": {"text": 123, "source": {"url": 42}}}}
+    ev2 = classify(s2)[0]
+    assert ev2["text"] == "123" and ev2["url"] is None
+
 def test_ics_write_failure_is_delivery_failure():
     with tempfile.TemporaryDirectory() as d:
         state = os.path.join(d, "state.json")

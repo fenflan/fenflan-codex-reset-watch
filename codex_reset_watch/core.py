@@ -10,7 +10,7 @@ import hashlib, json, re, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 STATUS_URL = "https://codex-resets.com/api/v1/status"
-UA = "fenflan-codex-reset-watch/0.1.1 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
+UA = "fenflan-codex-reset-watch/0.1.2 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
 MERGE_RE = re.compile(r"(merge|merged|migration|migrate|shared (quota|limit|pool)|banked|合并|迁移)", re.I)
 
 def fetch_status(url=STATUS_URL, timeout=30):
@@ -23,30 +23,62 @@ def _event_id(kind, raw_id, at, text):
     a None/int id mixed into the seen-set crashes sorted() when the state
     file is written, and id-less events would re-alert every poll. Fall back
     to a hash of kind+timestamp+text so the same announcement dedups."""
-    if raw_id is not None and raw_id != "":
+    if isinstance(raw_id, (str, int, float)) and raw_id != "":
         return str(raw_id)
     digest = hashlib.sha1(f"{kind}|{at or ''}|{text or ''}".encode()).hexdigest()[:12]
     return f"{kind}-{digest}"
 
+def _text(value):
+    """Announcement text as a string: the API may send null (or a number),
+    and MERGE_RE.search(None) would crash the whole poll."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+def _source_url(section):
+    source = section.get("source")
+    url = source.get("url") if isinstance(source, dict) else None
+    return url if isinstance(url, str) else None
+
+def _section(data, key):
+    value = data.get(key)
+    if value is not None and not isinstance(value, dict):
+        raise ValueError(f"status payload: {key} is {type(value).__name__}, expected object")
+    return value
+
 def classify(status):
-    """status payload -> list of events [{kind, id, at, text, url}]."""
-    data = status.get("data") or {}
+    """status payload -> list of events [{kind, id, at, text, url}].
+
+    Raises ValueError on a structurally unexpected payload (top level or a
+    section is not an object) so the caller can treat it as a fetch failure
+    and retry next poll, instead of crashing --interval mode with a
+    traceback. Merely odd scalar fields (null text, string source) are
+    tolerated."""
+    if not isinstance(status, dict):
+        raise ValueError(f"status payload is {type(status).__name__}, expected object")
+    data = status.get("data")
+    if data is None:
+        data = {}
+    elif not isinstance(data, dict):
+        raise ValueError(f"status payload: data is {type(data).__name__}, expected object")
     events = []
-    lr = data.get("latest_reset")
+    lr = _section(data, "latest_reset")
     if lr:
-        kind = "quota_merge" if MERGE_RE.search(lr.get("text", "")) else "reset_landed"
+        text = _text(lr.get("text"))
+        kind = "quota_merge" if MERGE_RE.search(text) else "reset_landed"
         events.append({"kind": kind,
-                       "id": _event_id(kind, lr.get("id"), lr.get("announced_at"), lr.get("text", "")),
+                       "id": _event_id(kind, lr.get("id"), lr.get("announced_at"), text),
                        "at": lr.get("announced_at"),
-                       "text": lr.get("text", ""), "url": (lr.get("source") or {}).get("url")})
+                       "text": text, "url": _source_url(lr)})
     for key, kind in (("scheduled_reset", "reset_scheduled"), ("active_watch", "reset_watch")):
-        v = data.get(key)
+        v = _section(data, key)
         if v:
             at = v.get("announced_at") or v.get("expected_at")
+            text = _text(v.get("text"))
             events.append({"kind": kind,
-                           "id": _event_id(kind, v.get("id") or v.get("announced_at"), at, v.get("text", "")),
+                           "id": _event_id(kind, v.get("id") or v.get("announced_at"), at, text),
                            "at": at,
-                           "text": v.get("text", ""), "url": (v.get("source") or {}).get("url")})
+                           "text": text, "url": _source_url(v)})
     return events
 
 def diff_events(events, seen_ids):

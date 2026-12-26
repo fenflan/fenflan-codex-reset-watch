@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "fenflan-codex-reset-watch"
-version = "0.1.1"
+version = "0.1.2"
 description = "Watch Codex quota reset announcements (incl. quota merge/migration) via the public codex-resets.com API; webhook + ICS alerts"
 readme = "README.md"
 requires-python = ">=3.9"

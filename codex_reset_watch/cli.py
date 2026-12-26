@@ -42,7 +42,11 @@ def run_once(state_path, webhook=None, ics=None, fetch=fetch_status,
     except Exception as e:  # network, HTTP, bad JSON: transient, don't die
         print(f"error: fetching status failed: {e}", file=sys.stderr)
         return EXIT_FETCH
-    events = classify(status)
+    try:
+        events = classify(status)
+    except ValueError as e:  # API shape changed: same handling as a fetch failure
+        print(f"error: unexpected status payload: {e}", file=sys.stderr)
+        return EXIT_FETCH
     seen = load_state(state_path)
     new = diff_events(events, seen)
     stats = (status.get("data") or {}).get("stats")
