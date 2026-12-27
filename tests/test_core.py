@@ -31,6 +31,27 @@ def test_ics_missing_timestamp_is_still_valid():
     ics = to_ics(ev)
     assert re.search(r"DTSTART:\d{8}T\d{6}Z", ics)
     assert re.search(r"DTSTAMP:\d{8}T\d{6}Z", ics)
+def test_ics_url_cannot_inject_calendar_lines():
+    # The source URL comes from the remote API and was written into the
+    # .ics verbatim: a CRLF in it injected whole fake VEVENTs into the
+    # user's calendar file. Only plain http(s) URLs survive; anything
+    # with whitespace/control characters (or a non-web scheme) is dropped.
+    evil = "https://example.com/x\r\nBEGIN:VEVENT\r\nSUMMARY:injected"
+    ev = {"id": "9", "kind": "reset_landed", "at": "2026-12-19T22:21:11Z",
+          "text": "done", "url": evil}
+    ics = to_ics(ev)
+    assert ics.count("BEGIN:VEVENT") == 1 and "injected" not in ics
+    assert "\r\nURL:" not in ics
+    for bad in ("javascript:alert(1)", "https://exa mple.com",
+                "//example.com/x", "https:///no-host"):
+        assert "\r\nURL:" not in to_ics({**ev, "url": bad}), bad
+    good = to_ics({**ev, "url": "https://x.com/thsottiaux/status/1"})
+    assert "URL:https://x.com/thsottiaux/status/1" in good
+    # classify() applies the same rule, so webhook payloads stay clean too.
+    s = {"data": {"latest_reset": {"id": "3", "text": "done",
+                                   "source": {"url": evil}}}}
+    assert classify(s)[0]["url"] is None
+
 def test_events_to_ics_keeps_every_event():
     ics = events_to_ics(classify(SAMPLE))
     assert ics.count("BEGIN:VEVENT") == 2

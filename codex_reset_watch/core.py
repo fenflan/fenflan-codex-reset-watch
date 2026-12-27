@@ -6,11 +6,11 @@ the reset counter does not move, and alerts go out as generic webhook JSON
 or an .ics calendar file. Zero dependencies, public read-only API only.
 Data: codex-resets.com (https://codex-resets.com/), not affiliated with OpenAI.
 """
-import hashlib, json, re, time, urllib.error, urllib.request
+import hashlib, json, re, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 STATUS_URL = "https://codex-resets.com/api/v1/status"
-UA = "fenflan-codex-reset-watch/0.1.2 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
+UA = "fenflan-codex-reset-watch/0.1.3 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
 MERGE_RE = re.compile(r"(merge|merged|migration|migrate|shared (quota|limit|pool)|banked|合并|迁移)", re.I)
 
 def fetch_status(url=STATUS_URL, timeout=30):
@@ -35,10 +35,26 @@ def _text(value):
         return ""
     return value if isinstance(value, str) else str(value)
 
+def _safe_url(url):
+    """A plain http(s) URL, or None. The URL comes from the remote API and
+    is written into the .ics file and webhook payloads: a CRLF in it would
+    inject whole fake VEVENT lines into the user's calendar, and a
+    javascript:/data: scheme has no business in either output. Anything
+    with whitespace or control characters is dropped, not escaped --
+    a real announcement URL never contains them."""
+    if not isinstance(url, str) or not url:
+        return None
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7f for ch in url):
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    return url
+
 def _source_url(section):
     source = section.get("source")
     url = source.get("url") if isinstance(source, dict) else None
-    return url if isinstance(url, str) else None
+    return _safe_url(url)
 
 def _section(data, key):
     value = data.get(key)
@@ -125,8 +141,9 @@ def _vevent(event, stamp):
              f"DTSTAMP:{stamp}", f"DTSTART:{start}",
              f"SUMMARY:Codex {_ics_escape(event.get('kind', 'event'))}",
              f"DESCRIPTION:{_ics_escape((event.get('text') or '')[:200])}"]
-    if event.get("url"):
-        lines.append(f"URL:{event['url']}")
+    url = _safe_url(event.get("url"))  # re-check: to_ics() is public API
+    if url:
+        lines.append(f"URL:{url}")
     lines.append("END:VEVENT")
     return lines
 
