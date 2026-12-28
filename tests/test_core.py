@@ -56,3 +56,22 @@ def test_events_to_ics_keeps_every_event():
     ics = events_to_ics(classify(SAMPLE))
     assert ics.count("BEGIN:VEVENT") == 2
     assert ics.count("BEGIN:VCALENDAR") == 1
+
+
+def test_malformed_source_url_is_dropped_not_a_crash():
+    # urlsplit raises ValueError on an unterminated IPv6 literal or an
+    # NFKC-dangerous netloc, and .port raises on a non-numeric port. The
+    # URL is remote API input: it must be dropped like any other unsafe
+    # URL, not crash classify() (which run_once treats as a fetch
+    # failure, silencing every alert until the API fixes its payload).
+    for bad in ("http://[::1", "http://\u2100.example/",
+                "https://example.com:notaport/x",
+                "https://user:secret@example.com/x"):
+        s = {"data": {"latest_reset": {"id": "4", "text": "done",
+                                       "source": {"url": bad}}}}
+        ev = classify(s)[0]
+        assert ev["url"] is None, bad
+        assert "\r\nURL:" not in to_ics({**ev, "url": bad}), bad
+    good = {"data": {"latest_reset": {"id": "5", "text": "done",
+             "source": {"url": "https://example.com:8443/x?y=1"}}}}
+    assert classify(good)[0]["url"] == "https://example.com:8443/x?y=1"

@@ -10,7 +10,7 @@ import hashlib, json, re, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 STATUS_URL = "https://codex-resets.com/api/v1/status"
-UA = "fenflan-codex-reset-watch/0.1.3 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
+UA = "fenflan-codex-reset-watch/0.1.4 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
 MERGE_RE = re.compile(r"(merge|merged|migration|migrate|shared (quota|limit|pool)|banked|合并|迁移)", re.I)
 
 def fetch_status(url=STATUS_URL, timeout=30):
@@ -46,9 +46,21 @@ def _safe_url(url):
         return None
     if any(ord(ch) <= 0x20 or ord(ch) == 0x7f for ch in url):
         return None
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        # .port/.hostname raise ValueError on a malformed port or bracketed
+        # host, and urlsplit itself raises on an unterminated IPv6 literal
+        # or NFKC-dangerous netloc characters. The URL is remote input: a
+        # malformed one must be dropped, not crash classify() and turn
+        # every poll into a fetch failure (no alerts at all).
+        host = parts.hostname
+        parts.port  # access only: raises ValueError on a bad port
+    except ValueError:
         return None
+    if parts.scheme not in ("http", "https") or not host:
+        return None
+    if parts.username or parts.password:
+        return None  # credentials have no business in an ICS/webhook URL
     return url
 
 def _source_url(section):
