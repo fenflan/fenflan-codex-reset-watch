@@ -1,5 +1,5 @@
 import io, json, os, tempfile, urllib.error
-from codex_reset_watch.core import classify, diff_events, post_webhook
+from codex_reset_watch.core import classify, diff_events, post_webhook, to_ics
 from codex_reset_watch.cli import load_state, save_state, run_once, EXIT_OK, EXIT_FETCH, EXIT_DELIVERY
 
 STATUS = {"data": {"latest_reset": {"id": "1", "announced_at": "2026-12-19T22:21:11.000Z",
@@ -120,3 +120,34 @@ def test_ics_write_failure_is_delivery_failure():
                         fetch=lambda: STATUS, out=io.StringIO())
         assert code == EXIT_DELIVERY
         assert load_state(state) == set()
+
+def test_lone_surrogates_in_payload_do_not_crash():
+    # JSON can carry lone surrogates ("\ud800") and Python's json accepts
+    # them, but they are not encodable as UTF-8. They crashed classify()
+    # (hashing id-less event text), to_ics() (folding measures UTF-8
+    # octets) and run_once's stdout print (ensure_ascii=False) with
+    # UnicodeEncodeError -- none of which run_once catches, so one odd
+    # announcement killed --interval polling. Sanitize, don't crash.
+    s = {"data": {"latest_reset": {"text": "quota merged \ud800",
+                                   "announced_at": "2026-12-19T22:21:11Z\ud800",
+                                   "source": {"url": "https://example.com/\ud800"}},
+                  "stats": {"note": "\ud800"}}}
+    ev = classify(s)[0]  # id-less: exercises the hash fallback
+    assert ev["kind"] == "quota_merge" and "\ud800" not in ev["text"]
+    assert ev["url"] is None  # surrogate URL dropped like other unsafe URLs
+    assert "\ud800" not in ev["at"]
+    to_ics(ev).encode("utf-8")  # must be writable to the .ics file
+    # to_ics() is public API: direct callers get the same protection.
+    direct = {"id": "x\ud800", "kind": "reset_landed", "at": None,
+              "text": "done \udfff", "url": "https://example.com/\ud800"}
+    ics = to_ics(direct)
+    ics.encode("utf-8")
+    assert "\r\nURL:" not in ics
+    with tempfile.TemporaryDirectory() as d:
+        state = os.path.join(d, "state.json")
+        buf = io.BytesIO()
+        out = io.TextIOWrapper(buf, encoding="utf-8")
+        code = run_once(state, fetch=lambda: s, out=out)
+        out.flush()
+        assert code == EXIT_OK
+        assert json.loads(buf.getvalue())["new"][0]["id"] == ev["id"]

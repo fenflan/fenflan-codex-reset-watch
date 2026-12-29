@@ -50,8 +50,11 @@ def run_once(state_path, webhook=None, ics=None, fetch=fetch_status,
     seen = load_state(state_path)
     new = diff_events(events, seen)
     stats = (status.get("data") or {}).get("stats")
+    # ensure_ascii (the default) keeps this print encodable on any stdout:
+    # stats is raw API data and may carry lone surrogates or non-ASCII
+    # text that a C-locale stdout would reject with UnicodeEncodeError.
     print(json.dumps({"stats": stats, "events": events, "new": new,
-                      "credit": "Data: codex-resets.com"}, ensure_ascii=False),
+                      "credit": "Data: codex-resets.com"}),
           file=out or sys.stdout, flush=True)
     failed = set()
     if ics and new:

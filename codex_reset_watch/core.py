@@ -10,7 +10,7 @@ import hashlib, json, re, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 STATUS_URL = "https://codex-resets.com/api/v1/status"
-UA = "fenflan-codex-reset-watch/0.1.4 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
+UA = "fenflan-codex-reset-watch/0.1.5 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
 MERGE_RE = re.compile(r"(merge|merged|migration|migrate|shared (quota|limit|pool)|banked|合并|迁移)", re.I)
 
 def fetch_status(url=STATUS_URL, timeout=30):
@@ -18,14 +18,25 @@ def fetch_status(url=STATUS_URL, timeout=30):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
+def _clean(value):
+    """Replace lone surrogates with U+FFFD. JSON can carry them ("\\ud800")
+    and Python's json accepts them, but they cannot be encoded as UTF-8:
+    left in, they crash the id hash, ICS folding, and stdout printing
+    with UnicodeEncodeError, killing --interval polling over one odd
+    announcement. Non-strings pass through unchanged."""
+    if not isinstance(value, str):
+        return value
+    return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch
+                   for ch in value)
+
 def _event_id(kind, raw_id, at, text):
     """Stable string id for dedup/state. The API may omit ids (or send ints);
     a None/int id mixed into the seen-set crashes sorted() when the state
     file is written, and id-less events would re-alert every poll. Fall back
     to a hash of kind+timestamp+text so the same announcement dedups."""
     if isinstance(raw_id, (str, int, float)) and raw_id != "":
-        return str(raw_id)
-    digest = hashlib.sha1(f"{kind}|{at or ''}|{text or ''}".encode()).hexdigest()[:12]
+        return _clean(str(raw_id))
+    digest = hashlib.sha1(_clean(f"{kind}|{at or ''}|{text or ''}").encode()).hexdigest()[:12]
     return f"{kind}-{digest}"
 
 def _text(value):
@@ -33,7 +44,7 @@ def _text(value):
     and MERGE_RE.search(None) would crash the whole poll."""
     if value is None:
         return ""
-    return value if isinstance(value, str) else str(value)
+    return _clean(value if isinstance(value, str) else str(value))
 
 def _safe_url(url):
     """A plain http(s) URL, or None. The URL comes from the remote API and
@@ -44,7 +55,8 @@ def _safe_url(url):
     a real announcement URL never contains them."""
     if not isinstance(url, str) or not url:
         return None
-    if any(ord(ch) <= 0x20 or ord(ch) == 0x7f for ch in url):
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7f
+           or 0xD800 <= ord(ch) <= 0xDFFF for ch in url):
         return None
     try:
         parts = urllib.parse.urlsplit(url)
@@ -96,12 +108,12 @@ def classify(status):
         kind = "quota_merge" if MERGE_RE.search(text) else "reset_landed"
         events.append({"kind": kind,
                        "id": _event_id(kind, lr.get("id"), lr.get("announced_at"), text),
-                       "at": lr.get("announced_at"),
+                       "at": _clean(lr.get("announced_at")),
                        "text": text, "url": _source_url(lr)})
     for key, kind in (("scheduled_reset", "reset_scheduled"), ("active_watch", "reset_watch")):
         v = _section(data, key)
         if v:
-            at = v.get("announced_at") or v.get("expected_at")
+            at = _clean(v.get("announced_at") or v.get("expected_at"))
             text = _text(v.get("text"))
             events.append({"kind": kind,
                            "id": _event_id(kind, v.get("id") or v.get("announced_at"), at, text),
@@ -115,7 +127,7 @@ def diff_events(events, seen_ids):
 def _ics_escape(text):
     """RFC 5545 §3.3.11 TEXT escaping (announcement text routinely has
     commas/semicolons/newlines, which otherwise corrupt the property)."""
-    return (str(text).replace("\\", "\\\\").replace(";", "\\;")
+    return (_clean(str(text)).replace("\\", "\\\\").replace(";", "\\;")
             .replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n")
             .replace("\r", "\\n"))
 
