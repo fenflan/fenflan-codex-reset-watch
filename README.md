@@ -26,7 +26,10 @@ Events: `reset_landed`, `reset_scheduled`, `reset_watch` (forecast),
 only new events trigger webhook/ICS. Webhook delivery retries transient
 failures (network errors, HTTP 429/5xx) with backoff; an event whose
 delivery still fails is not marked seen and is retried on the next poll,
-so alerts are neither lost nor duplicated. One-shot exit codes: `0` ok,
+so alerts are neither lost nor duplicated. Delivery is tracked per
+channel: if the ICS write fails but the webhook succeeds (or vice versa),
+only the failed channel is retried — the successful one is not re-sent.
+One-shot exit codes: `0` ok,
 `1` fetch/API failure (including a structurally unexpected payload, which
 leaves state untouched), `3` delivery or state-save failure. In `--interval`
 mode transient failures are logged and polling continues.

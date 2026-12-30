@@ -78,6 +78,53 @@ def test_failed_delivery_stays_unseen_and_retries_next_poll():
                         out=io.StringIO())
         assert code == EXIT_OK and delivered == ["1"]
 
+def test_partial_channel_failure_retries_only_failed_channel():
+    # Both channels configured, ICS write fails (a directory), webhook
+    # succeeds: the event stays unseen so the ICS is retried, but the
+    # webhook must not re-fire on every poll until the ICS path is fixed
+    # (it did: delivery was tracked only as one seen flag per event).
+    with tempfile.TemporaryDirectory() as d:
+        state = os.path.join(d, "state.json")
+        delivered = []
+        for _ in range(2):
+            code = run_once(state, ics=d, webhook="https://example.com/hook",
+                            fetch=lambda: STATUS,
+                            post=lambda url, e: delivered.append(e["id"]),
+                            out=io.StringIO())
+            assert code == EXIT_DELIVERY
+        assert delivered == ["1"] and load_state(state) == set()
+        # ICS path fixed: only the ICS is delivered now, no second webhook.
+        ics_path = os.path.join(d, "reset.ics")
+        code = run_once(state, ics=ics_path, webhook="https://example.com/hook",
+                        fetch=lambda: STATUS,
+                        post=lambda url, e: delivered.append(e["id"]),
+                        out=io.StringIO())
+        assert code == EXIT_OK and delivered == ["1"]
+        assert load_state(state) == {"1"}
+        with open(ics_path, encoding="utf-8") as f:
+            assert "BEGIN:VEVENT" in f.read()
+    # Symmetric: webhook fails, ICS succeeds; the retry poll delivers the
+    # webhook only and does not rewrite the already-delivered ICS file.
+    with tempfile.TemporaryDirectory() as d:
+        state = os.path.join(d, "state.json")
+        ics_path = os.path.join(d, "reset.ics")
+        def down(url, event):
+            raise urllib.error.URLError("connection refused")
+        code = run_once(state, ics=ics_path, webhook="https://example.com/hook",
+                        fetch=lambda: STATUS, post=down, out=io.StringIO())
+        assert code == EXIT_DELIVERY and load_state(state) == set()
+        with open(ics_path, "w", encoding="utf-8") as f:
+            f.write("sentinel")  # e.g. already imported/edited by the user
+        delivered = []
+        code = run_once(state, ics=ics_path, webhook="https://example.com/hook",
+                        fetch=lambda: STATUS,
+                        post=lambda url, e: delivered.append(e["id"]),
+                        out=io.StringIO())
+        assert code == EXIT_OK and delivered == ["1"]
+        assert load_state(state) == {"1"}
+        with open(ics_path, encoding="utf-8") as f:
+            assert f.read() == "sentinel"
+
 def test_fetch_failure_exit_code_and_state_untouched():
     with tempfile.TemporaryDirectory() as d:
         state = os.path.join(d, "state.json")
