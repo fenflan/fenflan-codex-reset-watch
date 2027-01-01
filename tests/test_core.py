@@ -12,7 +12,7 @@ def test_merge_counts_without_counter_move():
     assert classify(s)[0]["kind"] == "quota_merge"
 def test_diff_and_ics():
     ev = classify(SAMPLE)
-    assert len(diff_events(ev, {"1"})) == 1
+    assert len(diff_events(ev, {"reset_landed:1"})) == 1
     assert "BEGIN:VEVENT" in to_ics(ev[0]) and "20261219T222111Z" in to_ics(ev[0])
 def test_ics_converts_offset_to_utc():
     # 22:21 at +09:00 is 13:21 UTC, not 22:21Z

@@ -12,7 +12,24 @@ def test_idless_and_int_id_events_get_stable_string_ids():
     assert isinstance(first["id"], str) and first["id"] == second["id"]
     assert diff_events([second], {first["id"]}) == []  # dedups, no re-alert
     s2 = {"data": {"latest_reset": {"id": 79, "text": "done", "source": {}}}}
-    assert classify(s2)[0]["id"] == "79"  # ints normalized: sorted() can't crash
+    # ints normalized (sorted() can't crash) and namespaced by kind
+    assert classify(s2)[0]["id"] == "reset_landed:79"
+
+def test_same_id_scheduled_then_landed_still_alerts():
+    # One announcement id moving scheduled -> landed must not be deduped
+    # away by the preview already sitting in the seen-set.
+    sched = {"data": {"scheduled_reset": {"id": "42",
+        "announced_at": "2027-01-01T00:00:00Z", "text": "reset tomorrow",
+        "source": {}}}}
+    landed = {"data": {"latest_reset": {"id": "42",
+        "announced_at": "2027-01-01T01:00:00Z", "text": "reset done",
+        "source": {}}}}
+    preview = classify(sched)[0]
+    landing = classify(landed)[0]
+    assert preview["id"] != landing["id"]
+    assert diff_events([landing], {preview["id"]}) == [landing]
+    # ...while the same landing seen twice still dedups.
+    assert diff_events([landing], {landing["id"]}) == []
 
 def test_corrupt_state_recovers_and_save_is_atomic():
     with tempfile.TemporaryDirectory() as d:
@@ -69,14 +86,14 @@ def test_failed_delivery_stays_unseen_and_retries_next_poll():
                         fetch=lambda: STATUS,
                         post=lambda url, e: delivered.append(e["id"]),
                         out=io.StringIO())
-        assert code == EXIT_OK and delivered == ["1"]
-        assert load_state(state) == {"1"}
+        assert code == EXIT_OK and delivered == ["reset_landed:1"]
+        assert load_state(state) == {"reset_landed:1"}
         # Third poll: already seen, no duplicate delivery.
         code = run_once(state, webhook="https://example.com/hook",
                         fetch=lambda: STATUS,
                         post=lambda url, e: delivered.append(e["id"]),
                         out=io.StringIO())
-        assert code == EXIT_OK and delivered == ["1"]
+        assert code == EXIT_OK and delivered == ["reset_landed:1"]
 
 def test_partial_channel_failure_retries_only_failed_channel():
     # Both channels configured, ICS write fails (a directory), webhook
@@ -92,15 +109,15 @@ def test_partial_channel_failure_retries_only_failed_channel():
                             post=lambda url, e: delivered.append(e["id"]),
                             out=io.StringIO())
             assert code == EXIT_DELIVERY
-        assert delivered == ["1"] and load_state(state) == set()
+        assert delivered == ["reset_landed:1"] and load_state(state) == set()
         # ICS path fixed: only the ICS is delivered now, no second webhook.
         ics_path = os.path.join(d, "reset.ics")
         code = run_once(state, ics=ics_path, webhook="https://example.com/hook",
                         fetch=lambda: STATUS,
                         post=lambda url, e: delivered.append(e["id"]),
                         out=io.StringIO())
-        assert code == EXIT_OK and delivered == ["1"]
-        assert load_state(state) == {"1"}
+        assert code == EXIT_OK and delivered == ["reset_landed:1"]
+        assert load_state(state) == {"reset_landed:1"}
         with open(ics_path, encoding="utf-8") as f:
             assert "BEGIN:VEVENT" in f.read()
     # Symmetric: webhook fails, ICS succeeds; the retry poll delivers the
@@ -120,20 +137,20 @@ def test_partial_channel_failure_retries_only_failed_channel():
                         fetch=lambda: STATUS,
                         post=lambda url, e: delivered.append(e["id"]),
                         out=io.StringIO())
-        assert code == EXIT_OK and delivered == ["1"]
-        assert load_state(state) == {"1"}
+        assert code == EXIT_OK and delivered == ["reset_landed:1"]
+        assert load_state(state) == {"reset_landed:1"}
         with open(ics_path, encoding="utf-8") as f:
             assert f.read() == "sentinel"
 
 def test_fetch_failure_exit_code_and_state_untouched():
     with tempfile.TemporaryDirectory() as d:
         state = os.path.join(d, "state.json")
-        save_state(state, {"1"})
+        save_state(state, {"reset_landed:1"})
         def boom():
             raise urllib.error.URLError("dns")
         code = run_once(state, fetch=boom, out=io.StringIO())
         assert code == EXIT_FETCH
-        assert load_state(state) == {"1"}
+        assert load_state(state) == {"reset_landed:1"}
 
 def test_malformed_payload_is_fetch_failure_not_crash():
     # A structurally unexpected payload (API shape change) must behave like
@@ -141,13 +158,13 @@ def test_malformed_payload_is_fetch_failure_not_crash():
     # also kills --interval polling.
     with tempfile.TemporaryDirectory() as d:
         state = os.path.join(d, "state.json")
-        save_state(state, {"1"})
+        save_state(state, {"reset_landed:1"})
         for payload in (["not", "a", "dict"],
                         {"data": ["not", "a", "dict"]},
                         {"data": {"latest_reset": "oops"}}):
             code = run_once(state, fetch=lambda p=payload: p, out=io.StringIO())
             assert code == EXIT_FETCH
-            assert load_state(state) == {"1"}
+            assert load_state(state) == {"reset_landed:1"}
 
 def test_odd_scalar_fields_are_tolerated():
     # Null text crashed MERGE_RE.search; a string source crashed .get().

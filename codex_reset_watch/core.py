@@ -10,7 +10,7 @@ import hashlib, json, re, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 STATUS_URL = "https://codex-resets.com/api/v1/status"
-UA = "fenflan-codex-reset-watch/0.1.6 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
+UA = "fenflan-codex-reset-watch/0.1.7 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
 MERGE_RE = re.compile(r"(merge|merged|migration|migrate|shared (quota|limit|pool)|banked|合并|迁移)", re.I)
 
 def fetch_status(url=STATUS_URL, timeout=30):
@@ -33,9 +33,14 @@ def _event_id(kind, raw_id, at, text):
     """Stable string id for dedup/state. The API may omit ids (or send ints);
     a None/int id mixed into the seen-set crashes sorted() when the state
     file is written, and id-less events would re-alert every poll. Fall back
-    to a hash of kind+timestamp+text so the same announcement dedups."""
+    to a hash of kind+timestamp+text so the same announcement dedups.
+
+    Raw ids are namespaced by kind: the same announcement id can move from
+    scheduled_reset to latest_reset when the reset lands, and an unscoped
+    id would already be in the seen-set from the preview, silently
+    swallowing the landing alert -- the one event that matters most."""
     if isinstance(raw_id, (str, int, float)) and raw_id != "":
-        return _clean(str(raw_id))
+        return f"{kind}:{_clean(str(raw_id))}"
     digest = hashlib.sha1(_clean(f"{kind}|{at or ''}|{text or ''}").encode()).hexdigest()[:12]
     return f"{kind}-{digest}"
 
