@@ -10,7 +10,7 @@ import hashlib, json, re, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 STATUS_URL = "https://codex-resets.com/api/v1/status"
-UA = "fenflan-codex-reset-watch/0.1.7 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
+UA = "fenflan-codex-reset-watch/0.1.8 (+https://github.com/fenflan/fenflan-codex-reset-watch)"
 MERGE_RE = re.compile(r"(merge|merged|migration|migrate|shared (quota|limit|pool)|banked|合并|迁移)", re.I)
 
 def fetch_status(url=STATUS_URL, timeout=30):
@@ -147,7 +147,18 @@ def _ics_dt(value):
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    try:
+        dt = dt.astimezone(timezone.utc)
+    except OverflowError:
+        # Year 9999 with a negative offset (or year 1 with a positive
+        # one) overflows datetime on conversion. The timestamp is
+        # remote input: treat it as unusable (caller falls back to the
+        # generation stamp), not a crash that kills --interval polling.
+        return None
+    # Manual fields, not strftime %Y: years below 1000 must stay
+    # zero-padded to four digits or DTSTART is malformed.
+    return (f"{dt.year:04d}{dt.month:02d}{dt.day:02d}"
+            f"T{dt.hour:02d}{dt.minute:02d}{dt.second:02d}Z")
 
 def _ics_fold(line):
     """RFC 5545 §3.1: fold content lines longer than 75 octets."""

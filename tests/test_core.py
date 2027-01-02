@@ -52,6 +52,23 @@ def test_ics_url_cannot_inject_calendar_lines():
                                    "source": {"url": evil}}}}
     assert classify(s)[0]["url"] is None
 
+def test_ics_extreme_timestamp_does_not_crash_or_corrupt():
+    # announced_at is remote API input. A year-9999 timestamp with a
+    # negative offset overflows datetime when converted to UTC, and
+    # run_once only catches OSError around the ICS write -- so one odd
+    # timestamp killed --interval polling with a traceback instead of
+    # falling back to the generation stamp like other unusable values.
+    # A year below 1000 also formatted via strftime %Y as e.g. "999",
+    # producing a malformed 7-digit DTSTART date.
+    for at in ("9999-12-31T23:00:00-12:00", "0001-01-01T01:00:00+12:00"):
+        ev = {"id": "9", "kind": "reset_landed", "at": at,
+              "text": "done", "url": None}
+        ics = to_ics(ev)  # must not raise
+        assert re.search(r"DTSTART:\d{8}T\d{6}Z", ics), at
+    ev = {"id": "9", "kind": "reset_landed", "at": "0999-01-02T03:04:05Z",
+          "text": "done", "url": None}
+    assert "DTSTART:09990102T030405Z" in to_ics(ev)
+
 def test_events_to_ics_keeps_every_event():
     ics = events_to_ics(classify(SAMPLE))
     assert ics.count("BEGIN:VEVENT") == 2
